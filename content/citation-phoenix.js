@@ -21,7 +21,9 @@ var CitationPhoenix = (() => {
   var main_exports = {};
   __export(main_exports, {
     activate: () => activate,
-    deactivate: () => deactivate
+    deactivate: () => deactivate,
+    onMainWindowLoad: () => onMainWindowLoad,
+    onMainWindowUnload: () => onMainWindowUnload
   });
 
   // lib/services/dataStore.mjs
@@ -2275,11 +2277,11 @@ ${mlzBlock}` : mlzBlock;
       this._citationDataLogCount = 0;
       this._maxCitationDataLogs = 80;
       this._itemObserverID = null;
-      this._itemPanePatchTimer = null;
       this._deferredItemSyncTimer = null;
       this._deferredItemSyncIDs = /* @__PURE__ */ new Set();
-      this._itemPanePatchAttempts = 0;
       this._maxItemPanePatchAttempts = 20;
+      this._windows = /* @__PURE__ */ new Map();
+      this._infoBoxPrototypePatches = /* @__PURE__ */ new Map();
       this._commenterRowID = "ibcslm-commenter-row";
       this._extraPersonTypes = this.schemaConfig?.getExtraCreatorTypes?.() || [];
       this._jurisdictionRowID = "ibcslm-jurisdiction-row";
@@ -2308,21 +2310,13 @@ ${mlzBlock}` : mlzBlock;
       this._patchLoadJurisdictionStyle();
       this._patchGetCiteProcFallback();
       this._registerCaseReporterSync();
-      this._patchItemPaneRender();
-      this._patchNewItemBuilders();
-      this._patchNewItemMenus();
     }
     unpatch() {
-      this._unpatchNewItemMenus();
-      this._unpatchNewItemBuilders();
+      for (const win of Array.from(this._windows.keys())) {
+        this.detachWindow(win);
+      }
       this._unregisterCaseReporterSync();
-      this._unpatchItemPaneRender();
       this._unregisterSchemaInfoRows();
-      this._removeExtraPersonCreatorRows(this._getActiveInfoBox());
-      this._removeCommenterField(this._getActiveInfoBox());
-      this._removeJurisdictionField(this._getActiveInfoBox());
-      this._removeCustomCourtField(this._getActiveInfoBox());
-      this._cleanupRegisteredSchemaInfoRows(this._getActiveInfoBox());
       this._journalAbbrByContainerTitleKey.clear();
       this._containerTitleShortByKey.clear();
       this._containerTitleContextByKey.clear();
@@ -2345,14 +2339,14 @@ ${mlzBlock}` : mlzBlock;
       }
       const itemProto = Zotero?.Item?.prototype;
       if (itemProto && this._orig.itemSetCreator) itemProto.setCreator = this._orig.itemSetCreator;
-      const infoBoxProto = this._orig.infoBoxPrototype || this._getInfoBoxPrototype();
-      if (infoBoxProto) {
-        if (this._orig.infoBoxProtoRender) infoBoxProto.render = this._orig.infoBoxProtoRender;
-        if (this._orig.infoBoxProtoModifyCreator) infoBoxProto.modifyCreator = this._orig.infoBoxProtoModifyCreator;
-        if (this._orig.infoBoxProtoRemoveCreator) infoBoxProto.removeCreator = this._orig.infoBoxProtoRemoveCreator;
-        if (this._orig.infoBoxProtoShowEditor) infoBoxProto.showEditor = this._orig.infoBoxProtoShowEditor;
+      for (const [infoBoxProto, original] of this._infoBoxPrototypePatches) {
+        if (original.render) infoBoxProto.render = original.render;
+        if (original.modifyCreator) infoBoxProto.modifyCreator = original.modifyCreator;
+        if (original.removeCreator) infoBoxProto.removeCreator = original.removeCreator;
+        if (original.showEditor) infoBoxProto.showEditor = original.showEditor;
         delete infoBoxProto._ibcslmRenderPatched;
       }
+      this._infoBoxPrototypePatches.clear();
       if (this._orig.getCiteProc) Zotero.Style.prototype.getCiteProc = this._orig.getCiteProc;
     }
     _registerSchemaInfoRows() {
@@ -2488,34 +2482,93 @@ ${mlzBlock}` : mlzBlock;
         return next;
       };
     }
-    _getInfoBoxPrototype() {
+    attachWindow(win) {
+      const doc = win?.document;
+      if (!doc || this._windows.has(win)) return;
+      const state = {
+        attempts: 0,
+        retryTimer: null,
+        onPopupShowing: null
+      };
+      state.onPopupShowing = (event) => {
+        try {
+          this._augmentAnyNewItemPopup(event?.target || null, win);
+        } catch (e) {
+          try {
+            Zotero.debug(`[Citation Phoenix] new item popup patch failed: ${String(e)}`);
+          } catch (_) {
+          }
+        }
+      };
+      doc.addEventListener("popupshowing", state.onPopupShowing, false);
+      this._windows.set(win, state);
+      this._ensureWindowInfoBoxPatch(win, state);
+    }
+    detachWindow(win) {
+      const state = this._windows.get(win);
+      if (!state) return;
+      if (state.retryTimer) clearTimeout(state.retryTimer);
       try {
-        const mainWindow = Zotero.getMainWindow?.();
-        const ctor = mainWindow?.customElements?.get?.("info-box");
+        win?.document?.removeEventListener?.("popupshowing", state.onPopupShowing, false);
+      } catch (e) {
+      }
+      for (const infoBox of this._getWindowInfoBoxes(win)) {
+        this._removeExtraPersonCreatorRows(infoBox);
+        this._removeCommenterField(infoBox);
+        this._removeJurisdictionField(infoBox);
+        this._removeCustomCourtField(infoBox);
+        this._cleanupRegisteredSchemaInfoRows(infoBox);
+      }
+      this._releaseWindowInfoBoxPatch(win, state.infoBoxPrototype);
+      this._windows.delete(win);
+    }
+    _ensureWindowInfoBoxPatch(win, state = this._windows.get(win)) {
+      if (!state || !this._windows.has(win)) return;
+      const infoBox = this._getWindowInfoBoxes(win)[0] || null;
+      const proto = this._getInfoBoxPrototype(win) || (infoBox ? Object.getPrototypeOf(infoBox) : null);
+      if (proto) {
+        this._patchInfoBoxPrototype(proto, win);
+        state.infoBoxPrototype = proto;
+        return;
+      }
+      if (state.attempts >= this._maxItemPanePatchAttempts || state.retryTimer) return;
+      state.attempts += 1;
+      state.retryTimer = setTimeout(() => {
+        state.retryTimer = null;
+        this._ensureWindowInfoBoxPatch(win, state);
+      }, 500);
+    }
+    _getWindowInfoBoxes(win) {
+      const doc = win?.document;
+      if (!doc?.querySelectorAll) return [];
+      return Array.from(doc.querySelectorAll("info-box, #zotero-editpane-info-box"));
+    }
+    _getInfoBoxPrototype(win = null) {
+      try {
+        const ctor = win?.customElements?.get?.("info-box");
         return ctor?.prototype || null;
       } catch (e) {
       }
       return null;
     }
-    _patchInfoBoxPrototype(protoOverride = null) {
-      const proto = protoOverride || this._getInfoBoxPrototype();
+    _patchInfoBoxPrototype(protoOverride = null, win = null) {
+      const proto = protoOverride;
       if (!proto) return;
-      if (this._orig.infoBoxPrototype === proto && proto._ibcslmRenderPatched) return;
-      this._orig.infoBoxPrototype = proto;
-      if (!this._orig.infoBoxProtoRender && typeof proto.render === "function") {
-        this._orig.infoBoxProtoRender = proto.render;
+      const existing = this._infoBoxPrototypePatches.get(proto);
+      if (existing) {
+        if (win) existing.windows.add(win);
+        return;
       }
-      if (!this._orig.infoBoxProtoModifyCreator && typeof proto.modifyCreator === "function") {
-        this._orig.infoBoxProtoModifyCreator = proto.modifyCreator;
-      }
-      if (!this._orig.infoBoxProtoRemoveCreator && typeof proto.removeCreator === "function") {
-        this._orig.infoBoxProtoRemoveCreator = proto.removeCreator;
-      }
-      if (!this._orig.infoBoxProtoShowEditor && typeof proto.showEditor === "function") {
-        this._orig.infoBoxProtoShowEditor = proto.showEditor;
-      }
+      const original = {
+        render: typeof proto.render === "function" ? proto.render : null,
+        modifyCreator: typeof proto.modifyCreator === "function" ? proto.modifyCreator : null,
+        removeCreator: typeof proto.removeCreator === "function" ? proto.removeCreator : null,
+        showEditor: typeof proto.showEditor === "function" ? proto.showEditor : null,
+        windows: new Set(win ? [win] : [])
+      };
+      this._infoBoxPrototypePatches.set(proto, original);
       const self = this;
-      if (this._orig.infoBoxProtoRender) {
+      if (original.render) {
         proto.render = function(...args) {
           const extraPersonEditorState = self._captureExtraPersonEditorState(this);
           try {
@@ -2529,9 +2582,9 @@ ${mlzBlock}` : mlzBlock;
           const finishRender = () => {
             try {
               try {
-                const itemID = this.item?.id;
+                const itemID2 = this.item?.id;
                 const customRows = this.querySelectorAll?.("[data-custom-row-id]")?.length || 0;
-                Zotero.debug(`[Citation Phoenix] info-box proto render: item=${String(itemID || "")} customRows=${String(customRows)}`);
+                Zotero.debug(`[Citation Phoenix] info-box proto render: item=${String(itemID2 || "")} customRows=${String(customRows)}`);
               } catch (e) {
               }
               self._refreshInfoBoxAfterRender(this);
@@ -2543,7 +2596,16 @@ ${mlzBlock}` : mlzBlock;
               }
             }
           };
-          const result = self._orig.infoBoxProtoRender.apply(this, args);
+          const itemID = this.item?.id;
+          if (itemID != null && !self._isEditingInInfoBox(this)) {
+            self._syncItemFromFieldsAndMLZ(itemID).catch((e) => {
+              try {
+                Zotero.debug(`[Citation Phoenix] item-pane render sync failed: ${String(e)}`);
+              } catch (_) {
+              }
+            });
+          }
+          const result = original.render.apply(this, args);
           if (result && typeof result.then === "function") {
             return result.then((value) => {
               finishRender();
@@ -2555,7 +2617,7 @@ ${mlzBlock}` : mlzBlock;
         };
         proto._ibcslmRenderPatched = true;
       }
-      if (this._orig.infoBoxProtoModifyCreator) {
+      if (original.modifyCreator) {
         proto.modifyCreator = function(index, fields) {
           const nativeCount = this.item?.numCreators?.() || 0;
           const row = self._getCreatorTypeLabel(this, index)?.closest?.(".meta-row") || null;
@@ -2571,7 +2633,7 @@ ${mlzBlock}` : mlzBlock;
             }
             self._unmarkExtraPersonCreatorRow(row);
             const nativeIndex2 = self._getNativeCreatorIndex(this, index);
-            return self._orig.infoBoxProtoModifyCreator.call(this, Math.min(nativeIndex2, nativeCount), fields);
+            return original.modifyCreator.call(this, Math.min(nativeIndex2, nativeCount), fields);
           }
           const extraPersonType = requestedExtraPersonType || existingExtraPersonType || self._getExtraPersonConfigByRowCreatorType(row);
           if (extraPersonType) {
@@ -2584,13 +2646,13 @@ ${mlzBlock}` : mlzBlock;
           }
           if (existingExtraPersonType) {
             const nativeIndex2 = self._getNativeCreatorIndex(this, index);
-            return self._orig.infoBoxProtoModifyCreator.call(this, Math.min(nativeIndex2, nativeCount), fields);
+            return original.modifyCreator.call(this, Math.min(nativeIndex2, nativeCount), fields);
           }
           const nativeIndex = self._getNativeCreatorIndex(this, index);
-          return self._orig.infoBoxProtoModifyCreator.call(this, nativeIndex, fields);
+          return original.modifyCreator.call(this, nativeIndex, fields);
         };
       }
-      if (this._orig.infoBoxProtoRemoveCreator) {
+      if (original.removeCreator) {
         proto.removeCreator = async function(index) {
           const extraPersonType = self._getExtraPersonConfigByIndex(this, index);
           if (extraPersonType) {
@@ -2605,27 +2667,31 @@ ${mlzBlock}` : mlzBlock;
             return;
           }
           const nativeIndex = self._getNativeCreatorIndex(this, index);
-          return self._orig.infoBoxProtoRemoveCreator.call(this, nativeIndex);
+          return original.removeCreator.call(this, nativeIndex);
         };
       }
-      if (this._orig.infoBoxProtoShowEditor) {
+      if (original.showEditor) {
         proto.showEditor = function(elem, ...args) {
           const extraValue = self._getExtraPersonEditorValue(this, elem);
           if (extraValue) {
             if (elem && typeof elem.value !== "undefined") elem.value = extraValue.value;
             return Promise.resolve();
           }
-          return self._orig.infoBoxProtoShowEditor.call(this, elem, ...args);
+          return original.showEditor.call(this, elem, ...args);
         };
       }
     }
-    _patchInfoBoxPrototypeFromInstance(infoBox) {
-      try {
-        const proto = Object.getPrototypeOf(infoBox);
-        if (!proto) return;
-        this._patchInfoBoxPrototype(proto);
-      } catch (e) {
-      }
+    _releaseWindowInfoBoxPatch(win, proto) {
+      const original = proto ? this._infoBoxPrototypePatches.get(proto) : null;
+      if (!original) return;
+      original.windows.delete(win);
+      if (original.windows.size) return;
+      if (original.render) proto.render = original.render;
+      if (original.modifyCreator) proto.modifyCreator = original.modifyCreator;
+      if (original.removeCreator) proto.removeCreator = original.removeCreator;
+      if (original.showEditor) proto.showEditor = original.showEditor;
+      delete proto._ibcslmRenderPatched;
+      this._infoBoxPrototypePatches.delete(proto);
     }
     _registerCaseReporterSync() {
       if (!Zotero?.Notifier?.registerObserver) return;
@@ -2640,7 +2706,7 @@ ${mlzBlock}` : mlzBlock;
           const isSyncEvent = ["add", "modify", "refresh", "redraw", "select"].includes(event);
           if (!isSyncEvent) return;
           if (type === "item" && Array.isArray(ids) && ids.length) {
-            if (self._isEditingInActiveInfoBox()) {
+            if (self._isEditingInAnyInfoBox()) {
               for (const id of ids) {
                 if (event === "add") {
                   await self._applyPendingCustomNewItemType(id);
@@ -2659,121 +2725,14 @@ ${mlzBlock}` : mlzBlock;
             }
             return;
           }
-          await self._syncCaseReporterFromActiveSelection();
         }
-      }, ["item", "itempane", "tab"], "citation-phoenix-case-reporter-sync");
+      }, ["item"], "citation-phoenix-case-reporter-sync");
     }
-    _patchNewItemMenus() {
-      const mainWindow = Zotero.getMainWindow?.();
-      const doc = mainWindow?.document;
-      if (!doc) {
-        this._scheduleItemPaneRenderPatch();
-        return;
-      }
-      if (this._orig.newItemMenuDocument === doc) return;
-      this._unpatchNewItemMenus();
-      const self = this;
-      const onPopupShowing = function(event) {
-        try {
-          self._augmentAnyNewItemPopup(event?.target || null);
-        } catch (e) {
-          try {
-            Zotero.debug(`[Citation Phoenix] new item popup patch failed: ${String(e)}`);
-          } catch (_) {
-          }
-        }
-      };
-      doc.addEventListener("popupshowing", onPopupShowing, false);
-      this._orig.newItemMenuDocument = doc;
-      this._orig.newItemMenuPopupShowing = onPopupShowing;
-    }
-    _patchNewItemBuilders() {
-      const mainWindow = Zotero.getMainWindow?.();
-      const doc = mainWindow?.document;
-      const zoteroPaneLocal = mainWindow?.ZoteroPane_Local || mainWindow?.ZoteroPane;
-      let patched = false;
-      if (this._orig.updateNewItemTypesOwner === zoteroPaneLocal && this._orig.updateNewItemTypes) {
-        patched = true;
-      }
-      if (zoteroPaneLocal?.updateNewItemTypes && this._orig.updateNewItemTypesOwner !== zoteroPaneLocal) {
-        if (this._orig.updateNewItemTypesOwner && this._orig.updateNewItemTypes) {
-          this._orig.updateNewItemTypesOwner.updateNewItemTypes = this._orig.updateNewItemTypes;
-        }
-        this._orig.updateNewItemTypes = zoteroPaneLocal.updateNewItemTypes;
-        this._orig.updateNewItemTypesOwner = zoteroPaneLocal;
-        const self = this;
-        zoteroPaneLocal.updateNewItemTypes = function(...args) {
-          const result = self._orig.updateNewItemTypes.apply(this, args);
-          try {
-            self._augmentKnownNewItemPopups(doc, "toolbar");
-          } catch (e) {
-            try {
-              Zotero.debug(`[Citation Phoenix] toolbar new-item patch failed: ${String(e)}`);
-            } catch (_) {
-            }
-          }
-          return result;
-        };
-        patched = true;
-      }
-      const zoteroStandalone = mainWindow?.ZoteroStandalone;
-      if (this._orig.buildNewItemMenuOwner === zoteroStandalone && this._orig.buildNewItemMenu) {
-        patched = true;
-      }
-      if (zoteroStandalone?.buildNewItemMenu && this._orig.buildNewItemMenuOwner !== zoteroStandalone) {
-        if (this._orig.buildNewItemMenuOwner && this._orig.buildNewItemMenu) {
-          this._orig.buildNewItemMenuOwner.buildNewItemMenu = this._orig.buildNewItemMenu;
-        }
-        this._orig.buildNewItemMenu = zoteroStandalone.buildNewItemMenu;
-        this._orig.buildNewItemMenuOwner = zoteroStandalone;
-        const self = this;
-        zoteroStandalone.buildNewItemMenu = function(...args) {
-          const result = self._orig.buildNewItemMenu.apply(this, args);
-          try {
-            self._augmentKnownNewItemPopups(doc, "file-menu");
-          } catch (e) {
-            try {
-              Zotero.debug(`[Citation Phoenix] file-menu new-item patch failed: ${String(e)}`);
-            } catch (_) {
-            }
-          }
-          return result;
-        };
-        patched = true;
-      }
-      if (!patched) {
-        this._scheduleItemPaneRenderPatch();
-      }
-    }
-    _unpatchNewItemBuilders() {
-      if (this._orig.updateNewItemTypesOwner && this._orig.updateNewItemTypes) {
-        this._orig.updateNewItemTypesOwner.updateNewItemTypes = this._orig.updateNewItemTypes;
-      }
-      if (this._orig.buildNewItemMenuOwner && this._orig.buildNewItemMenu) {
-        this._orig.buildNewItemMenuOwner.buildNewItemMenu = this._orig.buildNewItemMenu;
-      }
-      delete this._orig.updateNewItemTypes;
-      delete this._orig.updateNewItemTypesOwner;
-      delete this._orig.buildNewItemMenu;
-      delete this._orig.buildNewItemMenuOwner;
-    }
-    _unpatchNewItemMenus() {
-      try {
-        if (this._orig.newItemMenuDocument && this._orig.newItemMenuPopupShowing) {
-          this._orig.newItemMenuDocument.removeEventListener("popupshowing", this._orig.newItemMenuPopupShowing, false);
-        }
-      } catch (e) {
-      } finally {
-        delete this._orig.newItemMenuDocument;
-        delete this._orig.newItemMenuPopupShowing;
-        this._pendingCustomNewItemTypes = [];
-      }
-    }
-    _augmentAnyNewItemPopup(node) {
+    _augmentAnyNewItemPopup(node, win = null) {
       const popup = this._coerceMenuPopup(node);
       if (!popup) return;
       if (!this._isKnownNewItemMenuPopup(popup)) return;
-      this._augmentNewItemPopupWithCustomTypes(popup);
+      this._augmentNewItemPopupWithCustomTypes(popup, win || popup.ownerDocument?.defaultView || null);
     }
     _coerceMenuPopup(node) {
       if (!node) return null;
@@ -2796,26 +2755,6 @@ ${mlzBlock}` : mlzBlock;
       const parentID = popup.parentNode?.id;
       return parentID === "zotero-tb-add" || knownIDs.includes(parentID);
     }
-    _augmentKnownNewItemPopups(doc = Zotero.getMainWindow?.()?.document) {
-      if (!doc) return;
-      const candidates = /* @__PURE__ */ new Set();
-      for (const id of [
-        "zotero-tb-add",
-        "zotero-tb-add-menu",
-        "zotero-add-item",
-        "menu_NewItemPopup",
-        "menu_newItemPopup",
-        "newItemPopup"
-      ]) {
-        const node = doc.getElementById?.(id);
-        const popup = this._coerceMenuPopup(node);
-        if (popup) candidates.add(popup);
-        if (node?.localName === "menupopup") candidates.add(node);
-      }
-      for (const popup of candidates) {
-        this._augmentNewItemPopupWithCustomTypes(popup);
-      }
-    }
     /**
      * Insert our custom item-type entries into a "New Item" menupopup,
      * interleaved in true alphabetical order among the existing (native)
@@ -2831,7 +2770,7 @@ ${mlzBlock}` : mlzBlock;
      * against the labels of the menuitems already in the popup, which both
      * native and custom entries always have.
      */
-    _augmentNewItemPopupWithCustomTypes(popup) {
+    _augmentNewItemPopupWithCustomTypes(popup, win = null) {
       if (!popup || popup.localName !== "menupopup") return;
       if (!this._isKnownNewItemMenuPopup(popup)) return;
       if (popup.closest?.("#itembox-field-itemType-menu")) return;
@@ -2857,7 +2796,7 @@ ${mlzBlock}` : mlzBlock;
         menuitem.addEventListener("command", (event) => {
           event?.preventDefault?.();
           event?.stopPropagation?.();
-          this._createCustomNewItem(itemType, baseItemType);
+          this._createCustomNewItem(itemType, baseItemType, win || popup.ownerDocument?.defaultView || null);
         });
         this._insertMenuitemInAlphabeticalPosition(popup, menuitem, label);
       }
@@ -2922,13 +2861,12 @@ ${mlzBlock}` : mlzBlock;
       });
       return options;
     }
-    async _createCustomNewItem(itemType, baseItemType) {
+    async _createCustomNewItem(itemType, baseItemType, win = null) {
       const customItemType = String(itemType || "").trim();
       const nativeType = String(baseItemType || "").trim();
       if (!customItemType || !nativeType) return null;
       const typeID = Zotero?.ItemTypes?.getID?.(nativeType);
-      const mainWindow = Zotero.getMainWindow?.();
-      const pane = mainWindow?.ZoteroPane_Local || mainWindow?.ZoteroPane;
+      const pane = win?.ZoteroPane_Local || win?.ZoteroPane;
       const created = await pane?.newItem?.(typeID ?? nativeType, {}, null, true);
       const item = this._resolveCreatedZoteroItem(created);
       if (!item || item.deleted) return item || null;
@@ -2994,73 +2932,6 @@ ${mlzBlock}` : mlzBlock;
       } catch (e) {
       }
       return true;
-    }
-    _patchItemPaneRender() {
-      if (this._orig.itemDetailsRender && this._orig.itemDetailsOwner) return;
-      const itemDetails = this._getActiveItemDetails();
-      if (!itemDetails?.render) {
-        this._scheduleItemPaneRenderPatch();
-        return;
-      }
-      this._patchInfoBoxPrototypeFromInstance(this._getActiveInfoBox());
-      const self = this;
-      this._orig.itemDetailsOwner = itemDetails;
-      this._orig.itemDetailsRender = itemDetails.render;
-      itemDetails.render = async function(...args) {
-        try {
-          const itemID = this.item?.id;
-          if (itemID != null) {
-            try {
-              Zotero.debug(`[Citation Phoenix] item-pane render sync: item=${String(itemID)}`);
-            } catch (e) {
-            }
-            if (self._isEditingInActiveInfoBox()) {
-              self._deferItemSyncUntilInfoBoxIdle([itemID]);
-            } else {
-              await self._syncItemFromFieldsAndMLZ(itemID);
-            }
-          }
-        } catch (e) {
-          try {
-            Zotero.debug(`[Citation Phoenix] item-pane render sync failed: ${String(e)}`);
-          } catch (_) {
-          }
-        }
-        return self._orig.itemDetailsRender.apply(this, args);
-      };
-      this._patchNewItemMenus();
-    }
-    _scheduleItemPaneRenderPatch() {
-      if (this._orig.itemDetailsRender && this._orig.itemDetailsOwner && this._orig.infoBoxProtoRender) return;
-      if (this._itemPanePatchAttempts >= this._maxItemPanePatchAttempts) return;
-      if (this._itemPanePatchTimer) return;
-      this._itemPanePatchAttempts += 1;
-      this._itemPanePatchTimer = setTimeout(() => {
-        this._itemPanePatchTimer = null;
-        this._patchNewItemBuilders();
-        this._patchItemPaneRender();
-        this._patchInfoBoxPrototypeFromInstance(this._getActiveInfoBox());
-      }, 500);
-    }
-    _unpatchItemPaneRender() {
-      try {
-        if (this._itemPanePatchTimer) {
-          clearTimeout(this._itemPanePatchTimer);
-          this._itemPanePatchTimer = null;
-        }
-        if (this._deferredItemSyncTimer) {
-          clearTimeout(this._deferredItemSyncTimer);
-          this._deferredItemSyncTimer = null;
-        }
-        this._deferredItemSyncIDs.clear();
-        if (this._orig.itemDetailsOwner && this._orig.itemDetailsRender) {
-          this._orig.itemDetailsOwner.render = this._orig.itemDetailsRender;
-        }
-      } catch (e) {
-      } finally {
-        delete this._orig.itemDetailsOwner;
-        delete this._orig.itemDetailsRender;
-      }
     }
     _unregisterCaseReporterSync() {
       try {
@@ -3138,8 +3009,13 @@ ${mlzBlock}` : mlzBlock;
       if (activeElement.matches?.('[editable="true"], [role="textbox"], .editable, .value')) return true;
       return false;
     }
-    _isEditingInActiveInfoBox() {
-      return this._isEditingInInfoBox(this._getActiveInfoBox?.());
+    _isEditingInAnyInfoBox() {
+      for (const win of this._windows.keys()) {
+        for (const infoBox of this._getWindowInfoBoxes(win)) {
+          if (this._isEditingInInfoBox(infoBox)) return true;
+        }
+      }
+      return false;
     }
     _deferItemSyncUntilInfoBoxIdle(ids) {
       for (const id of Array.isArray(ids) ? ids : []) {
@@ -3151,7 +3027,7 @@ ${mlzBlock}` : mlzBlock;
       }
       this._deferredItemSyncTimer = setTimeout(async () => {
         this._deferredItemSyncTimer = null;
-        if (this._isEditingInActiveInfoBox()) {
+        if (this._isEditingInAnyInfoBox()) {
           this._deferItemSyncUntilInfoBoxIdle([]);
           return;
         }
@@ -3371,48 +3247,6 @@ ${mlzBlock}` : mlzBlock;
         return "court.appeals";
       }
       return "";
-    }
-    async _syncCaseReporterFromActiveSelection() {
-      try {
-        const pane = Zotero.getActiveZoteroPane?.();
-        if (!pane?.getSelectedItems) return;
-        const selected = pane.getSelectedItems();
-        if (!Array.isArray(selected) || !selected.length) return;
-        for (const entry of selected) {
-          const id = typeof entry === "number" || typeof entry === "string" ? entry : entry?.id;
-          if (id == null) continue;
-          await this._syncItemFromFieldsAndMLZ(id);
-        }
-      } catch (e) {
-        try {
-          Zotero.debug(`[Citation Phoenix] case reporter selection sync failed: ${String(e)}`);
-        } catch (_) {
-        }
-      }
-    }
-    _getActiveItemDetails() {
-      try {
-        const mainWindow = Zotero.getMainWindow?.();
-        const fromMainWindow = mainWindow?.ZoteroPane?.itemPane?._itemDetails;
-        if (fromMainWindow) return fromMainWindow;
-        const activePane = Zotero.getActiveZoteroPane?.();
-        return activePane?.itemPane?._itemDetails || null;
-      } catch (e) {
-      }
-      return null;
-    }
-    _getActiveInfoBox() {
-      try {
-        const itemDetails = this._getActiveItemDetails();
-        if (itemDetails?.getPane) {
-          const pane = itemDetails.getPane("info");
-          if (pane) return pane;
-        }
-        const mainWindow = Zotero.getMainWindow?.();
-        return mainWindow?.document?.getElementById?.("zotero-editpane-info-box") || null;
-      } catch (e) {
-      }
-      return null;
     }
     _renderJurisdictionField(infoBox) {
       const item = infoBox?.item;
@@ -7232,12 +7066,17 @@ ${mlzBlock}` : mlzBlock;
     } catch (e) {
     }
   }
-  function _installInfoRowLocalization() {
-    const mainWindow = Zotero?.getMainWindow?.();
-    const doc = mainWindow?.document;
-    if (!doc || typeof mainWindow?.MozXULElement?.insertFTLIfNeeded !== "function") return null;
+  function _windowHasLibraryView(win) {
+    const pane = win?.ZoteroPane;
+    if (!pane) return false;
+    if ("libraryViews" in pane || "libraryView" in pane) return !!pane.libraryView;
+    return true;
+  }
+  function _installInfoRowLocalization(win) {
+    const doc = win?.document;
+    if (!doc || typeof win?.MozXULElement?.insertFTLIfNeeded !== "function") return null;
     const existing = doc.querySelector?.('link[href="citation-phoenix.ftl"]') || null;
-    mainWindow.MozXULElement.insertFTLIfNeeded("citation-phoenix.ftl");
+    win.MozXULElement.insertFTLIfNeeded("citation-phoenix.ftl");
     return existing ? null : doc.querySelector?.('link[href="citation-phoenix.ftl"]') || null;
   }
   function _removeInfoRowLocalization(link) {
@@ -7527,7 +7366,7 @@ ${mlzBlock}` : mlzBlock;
       schemaConfig: null,
       patcher: null,
       prefsUI: null,
-      infoRowLocalizationLink: null
+      windowLocalizationLinks: /* @__PURE__ */ new Map()
     };
     await _ctx.data.init();
     await _ensureBundledStylesInstalled({ rootURI, dataStore: _ctx.data });
@@ -7540,7 +7379,6 @@ ${mlzBlock}` : mlzBlock;
     await _ctx.caseCourtMapper.preload();
     _ctx.schemaConfig = new SchemaConfig({ dataStore: _ctx.data });
     await _ctx.schemaConfig.preload();
-    _ctx.infoRowLocalizationLink = _installInfoRowLocalization();
     _ctx.patcher = new Patcher({
       pluginID: id,
       moduleLoader: _ctx.modules,
@@ -7550,6 +7388,9 @@ ${mlzBlock}` : mlzBlock;
       schemaConfig: _ctx.schemaConfig
     });
     _ctx.patcher.patch();
+    for (const win of Zotero?.getMainWindows?.() || []) {
+      if (_windowHasLibraryView(win)) onMainWindowLoad({ window: win });
+    }
     _ctx.prefsUI = new PrefsUI({
       pluginID: id,
       rootURI
@@ -7674,13 +7515,28 @@ ${mlzBlock}` : mlzBlock;
         delete Zotero.IndigoBookCSLMCommenterRowID;
       } catch (e) {
       }
+      for (const win of Array.from(_ctx?.windowLocalizationLinks?.keys?.() || [])) {
+        onMainWindowUnload({ window: win });
+      }
       _ctx?.prefsUI?.unregister?.();
       _ctx?.patcher?.unpatch();
-      _removeInfoRowLocalization(_ctx?.infoRowLocalizationLink);
     } finally {
       _diagnostic("[Citation Phoenix] deactivate complete");
       _ctx = null;
     }
+  }
+  function onMainWindowLoad({ window } = {}) {
+    if (!_ctx || !window || !_windowHasLibraryView(window)) return;
+    if (!_ctx.windowLocalizationLinks.has(window)) {
+      _ctx.windowLocalizationLinks.set(window, _installInfoRowLocalization(window));
+    }
+    _ctx.patcher?.attachWindow?.(window);
+  }
+  function onMainWindowUnload({ window } = {}) {
+    if (!_ctx || !window) return;
+    _ctx.patcher?.detachWindow?.(window);
+    _removeInfoRowLocalization(_ctx.windowLocalizationLinks.get(window));
+    _ctx.windowLocalizationLinks.delete(window);
   }
   return __toCommonJS(main_exports);
 })();

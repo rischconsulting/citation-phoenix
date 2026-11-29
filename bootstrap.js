@@ -26,7 +26,14 @@ async function startup({ id, version, rootURI }, reason) {
 
     // 3) Load your bundled classic script
     var scope = { Zotero, rootURI: root };
-    Services.scriptloader.loadSubScript(base + "content/citation-phoenix.js", scope);
+    if (typeof Services.scriptloader.loadSubScriptWithOptions === "function") {
+      Services.scriptloader.loadSubScriptWithOptions(base + "content/citation-phoenix.js", {
+        target: scope,
+        allowUnsafeURL: true,
+      });
+    } else {
+      Services.scriptloader.loadSubScript(base + "content/citation-phoenix.js", scope);
+    }
 
     // 4) Grab the global produced by esbuild --global-name
     Zotero.CitationPhoenix = scope.CitationPhoenix;
@@ -65,3 +72,19 @@ async function shutdown({ id }, reason) {
 
 function install() {}
 function uninstall() {}
+
+function onMainWindowLoad({ window }) {
+  try {
+    Zotero?.CitationPhoenix?.onMainWindowLoad?.({ window });
+  } catch (e) {
+    logError("Citation Phoenix main-window load failed", e);
+  }
+}
+
+function onMainWindowUnload({ window }) {
+  try {
+    Zotero?.CitationPhoenix?.onMainWindowUnload?.({ window });
+  } catch (e) {
+    logError("Citation Phoenix main-window unload failed", e);
+  }
+}

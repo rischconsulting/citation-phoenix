@@ -1,4 +1,4 @@
-# Citation-Phoenix (Zotero 8, 9, 10) - v0.9.4
+# Citation-Phoenix (Zotero 8, 9, 10, 11) - v0.9.5
 
 Now multi-jurisdictional.
 
@@ -310,6 +310,10 @@ Run these from the repository root with Node:
 
 - `node .\scripts\test-module-loader.mjs`
 - `node .\scripts\test-abbrev-service.mjs`
+- `node .\scripts\test-case-reporter-sync.mjs`
+- `node .\scripts\test-schema-rendering.mjs`
+- `node .\scripts\test-window-lifecycle.mjs`
 
 The abbreviation harness also verifies domain-sensitive auto datasets such as
-French Canadian `auto-ca-fr`.
+French Canadian `auto-ca-fr`. The window lifecycle harness verifies independent
+attachment, teardown, and new-item targeting across multiple Zotero windows.
