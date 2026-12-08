@@ -22,6 +22,8 @@ var CitationPhoenix = (() => {
   __export(main_exports, {
     activate: () => activate,
     deactivate: () => deactivate,
+    onLibraryViewLoad: () => onLibraryViewLoad,
+    onLibraryViewUnload: () => onLibraryViewUnload,
     onMainWindowLoad: () => onMainWindowLoad,
     onMainWindowUnload: () => onMainWindowUnload
   });
@@ -2484,7 +2486,15 @@ ${mlzBlock}` : mlzBlock;
     }
     attachWindow(win) {
       const doc = win?.document;
-      if (!doc || this._windows.has(win)) return;
+      if (!doc) return;
+      const existing = this._windows.get(win);
+      if (existing) {
+        if (!existing.infoBoxPrototype) {
+          existing.attempts = 0;
+          this._ensureWindowInfoBoxPatch(win, existing);
+        }
+        return;
+      }
       const state = {
         attempts: 0,
         retryTimer: null,
@@ -2503,6 +2513,11 @@ ${mlzBlock}` : mlzBlock;
       doc.addEventListener("popupshowing", state.onPopupShowing, false);
       this._windows.set(win, state);
       this._ensureWindowInfoBoxPatch(win, state);
+    }
+    attachLibraryView(win, _libraryView = null) {
+      this.attachWindow(win);
+    }
+    detachLibraryView(_win, _libraryView = null) {
     }
     detachWindow(win) {
       const state = this._windows.get(win);
@@ -2527,6 +2542,10 @@ ${mlzBlock}` : mlzBlock;
       const infoBox = this._getWindowInfoBoxes(win)[0] || null;
       const proto = this._getInfoBoxPrototype(win) || (infoBox ? Object.getPrototypeOf(infoBox) : null);
       if (proto) {
+        if (state.retryTimer) {
+          clearTimeout(state.retryTimer);
+          state.retryTimer = null;
+        }
         this._patchInfoBoxPrototype(proto, win);
         state.infoBoxPrototype = proto;
         return;
@@ -7066,12 +7085,6 @@ ${mlzBlock}` : mlzBlock;
     } catch (e) {
     }
   }
-  function _windowHasLibraryView(win) {
-    const pane = win?.ZoteroPane;
-    if (!pane) return false;
-    if ("libraryViews" in pane || "libraryView" in pane) return !!pane.libraryView;
-    return true;
-  }
   function _installInfoRowLocalization(win) {
     const doc = win?.document;
     if (!doc || typeof win?.MozXULElement?.insertFTLIfNeeded !== "function") return null;
@@ -7389,7 +7402,7 @@ ${mlzBlock}` : mlzBlock;
     });
     _ctx.patcher.patch();
     for (const win of Zotero?.getMainWindows?.() || []) {
-      if (_windowHasLibraryView(win)) onMainWindowLoad({ window: win });
+      onMainWindowLoad({ window: win });
     }
     _ctx.prefsUI = new PrefsUI({
       pluginID: id,
@@ -7526,7 +7539,7 @@ ${mlzBlock}` : mlzBlock;
     }
   }
   function onMainWindowLoad({ window } = {}) {
-    if (!_ctx || !window || !_windowHasLibraryView(window)) return;
+    if (!_ctx || !window) return;
     if (!_ctx.windowLocalizationLinks.has(window)) {
       _ctx.windowLocalizationLinks.set(window, _installInfoRowLocalization(window));
     }
@@ -7537,6 +7550,24 @@ ${mlzBlock}` : mlzBlock;
     _ctx.patcher?.detachWindow?.(window);
     _removeInfoRowLocalization(_ctx.windowLocalizationLinks.get(window));
     _ctx.windowLocalizationLinks.delete(window);
+  }
+  function _getLibraryViewWindow(context = {}) {
+    return context.window || context.libraryView?.ownerDocument?.defaultView || context.libraryView?.documentGlobal || null;
+  }
+  function onLibraryViewLoad(context = {}) {
+    if (!_ctx) return;
+    const win = _getLibraryViewWindow(context);
+    if (!win) return;
+    if (!_ctx.windowLocalizationLinks.has(win)) {
+      _ctx.windowLocalizationLinks.set(win, _installInfoRowLocalization(win));
+    }
+    _ctx.patcher?.attachLibraryView?.(win, context.libraryView || null);
+  }
+  function onLibraryViewUnload(context = {}) {
+    if (!_ctx) return;
+    const win = _getLibraryViewWindow(context);
+    if (!win) return;
+    _ctx.patcher?.detachLibraryView?.(win, context.libraryView || null);
   }
   return __toCommonJS(main_exports);
 })();

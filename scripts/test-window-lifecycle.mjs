@@ -8,8 +8,9 @@ globalThis.Zotero = {
   },
 };
 
-function makeWindow(name) {
+function makeWindow(name, { infoBoxInitiallyAvailable = true } = {}) {
   const listeners = new Map();
+  let infoBoxAvailable = infoBoxInitiallyAvailable;
   class InfoBox {
     render() { return `${name}:render`; }
   }
@@ -33,7 +34,7 @@ function makeWindow(name) {
   const win = {
     document: doc,
     customElements: {
-      get(tag) { return tag === 'info-box' ? InfoBox : null; },
+      get(tag) { return tag === 'info-box' && infoBoxAvailable ? InfoBox : null; },
     },
     ZoteroPane: {
       async newItem(typeID) {
@@ -50,7 +51,13 @@ function makeWindow(name) {
     },
   };
   doc.defaultView = win;
-  return { win, doc, InfoBox, created };
+  return {
+    win,
+    doc,
+    InfoBox,
+    created,
+    enableInfoBox() { infoBoxAvailable = true; },
+  };
 }
 
 const patcher = new Patcher({
@@ -90,5 +97,24 @@ patcher.detachWindow(second.win);
 assert.equal(second.doc.removeCount, 1);
 assert.equal(second.InfoBox.prototype.render, secondOriginalRender);
 assert.equal(patcher._infoBoxPrototypePatches.size, 0, 'detaching releases window realms');
+
+const delayed = makeWindow('delayed', { infoBoxInitiallyAvailable: false });
+const delayedOriginalRender = delayed.InfoBox.prototype.render;
+patcher.attachWindow(delayed.win);
+assert.equal(delayed.doc.addCount, 1, 'reader-only window receives window-level setup');
+assert.equal(delayed.InfoBox.prototype.render, delayedOriginalRender, 'no InfoBox is patched before a library view exists');
+
+delayed.enableInfoBox();
+patcher.attachLibraryView(delayed.win, {});
+assert.notEqual(delayed.InfoBox.prototype.render, delayedOriginalRender, 'library-view load completes deferred InfoBox setup');
+assert.equal(delayed.doc.addCount, 1, 'library-view load does not duplicate the window listener');
+
+patcher.detachLibraryView(delayed.win, {});
+assert.notEqual(delayed.InfoBox.prototype.render, delayedOriginalRender, 'library-view unload retains window-level setup');
+assert.equal(delayed.doc.removeCount, 0, 'library-view unload does not detach the window');
+
+patcher.detachWindow(delayed.win);
+assert.equal(delayed.InfoBox.prototype.render, delayedOriginalRender, 'window unload restores deferred prototype patch');
+assert.equal(delayed.doc.removeCount, 1, 'window unload removes the listener');
 
 console.log('window lifecycle tests passed');

@@ -88,3 +88,19 @@ function onMainWindowUnload({ window }) {
     logError("Citation Phoenix main-window unload failed", e);
   }
 }
+
+function onLibraryViewLoad(context) {
+  try {
+    Zotero?.CitationPhoenix?.onLibraryViewLoad?.(context || {});
+  } catch (e) {
+    logError("Citation Phoenix library-view load failed", e);
+  }
+}
+
+function onLibraryViewUnload(context) {
+  try {
+    Zotero?.CitationPhoenix?.onLibraryViewUnload?.(context || {});
+  } catch (e) {
+    logError("Citation Phoenix library-view unload failed", e);
+  }
+}
