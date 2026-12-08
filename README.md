@@ -1,4 +1,4 @@
-# Citation-Phoenix (Zotero 8, 9, 10, 11) - v0.9.5
+# Citation-Phoenix (Zotero 8, 9, 10, 11) - v0.9.6
 
 Now multi-jurisdictional.
 
