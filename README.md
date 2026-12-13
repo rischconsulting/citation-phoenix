@@ -1,4 +1,5 @@
-# Citation-Phoenix (Zotero 8, 9, 10, 11) - v0.9.6
+# Citation-Phoenix (Zotero 8, 9, 10, 11) - v1.0.0
+[![Zotero Plugins grade](https://zoteroplugins.org/badge/citation-phoenix.svg)](https://zoteroplugins.org/p/citation-phoenix)
 
 Now multi-jurisdictional.
 

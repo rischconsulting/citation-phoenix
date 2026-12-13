@@ -1,17 +1,24 @@
 ﻿{
-    "generatedAt":  "2026-12-08T15:07:59.2355122-05:00",
+    "generatedAt":  "2026-12-13T11:41:13.3717138-05:00",
     "overwriteLocalOnConflict":  true,
-    "backupRoot":  "C:\\indigo-phoenix\\indigobook-cslm-0.2.0\\scripts\\sync-juris-assets-backup\\20261208-150715",
+    "backupRoot":  "C:\\indigo-phoenix\\indigobook-cslm-0.2.0\\scripts\\sync-juris-assets-backup\\20261213-114103",
     "summary":  {
                     "preservedLocal":  0,
-                    "replacedWithUpstream":  0,
+                    "replacedWithUpstream":  1,
                     "dateMetadataOnly":  0,
-                    "total":  0
+                    "total":  1
                 },
     "dateMetadataOnly":  [
 
                          ],
     "conflicts":  [
-
+                      {
+                          "label":  "style-modules",
+                          "relativePath":  "juris-ch-de.csl",
+                          "resolution":  "replaced-with-upstream",
+                          "destinationPath":  "C:\\indigo-phoenix\\indigobook-cslm-0.2.0\\style-modules\\juris-ch-de.csl",
+                          "sourcePath":  "C:\\Users\\mrisch\\AppData\\Local\\indigo-phoenix\\juris-source-cache\\style-modules\\juris-ch-de.csl",
+                          "backupPath":  "C:\\indigo-phoenix\\indigobook-cslm-0.2.0\\scripts\\sync-juris-assets-backup\\20261213-114103\\style-modules\\juris-ch-de.csl"
+                      }
                   ]
 }
